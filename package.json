@@ -40,7 +40,7 @@
   },
   "homepage": "https://github.com/holepunchto/bare-rpc-schema#readme",
   "devDependencies": {
-    "bare-rpc": "file:../bare-rpc",
+    "bare-rpc": "^2.2.0",
     "bare-stream": "^2.6.0",
     "brittle": "^4.5.0",
     "compact-encoding": "^3.0.0",
