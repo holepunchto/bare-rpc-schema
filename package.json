@@ -1,0 +1,51 @@
+{
+  "name": "bare-rpc-schema",
+  "version": "0.0.0",
+  "description": "Typed schema declarations for bare-rpc code generation",
+  "exports": {
+    "./package": "./package.json",
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./errors": {
+      "types": "./lib/errors.d.ts",
+      "default": "./lib/errors.js"
+    },
+    "./javascript": {
+      "types": "./lib/javascript.d.ts",
+      "default": "./lib/javascript.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "lib"
+  ],
+  "scripts": {
+    "format": "prettier --write . && lunte --fix",
+    "lint": "prettier --check . && lunte",
+    "test": "npm run test:bare && npm run test:node",
+    "test:bare": "brittle-bare --coverage test.js",
+    "test:node": "brittle-node --coverage test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/holepunchto/bare-rpc-schema.git"
+  },
+  "author": "Holepunch",
+  "license": "Apache-2.0",
+  "bugs": {
+    "url": "https://github.com/holepunchto/bare-rpc-schema/issues"
+  },
+  "homepage": "https://github.com/holepunchto/bare-rpc-schema#readme",
+  "devDependencies": {
+    "bare-rpc": "file:../bare-rpc",
+    "bare-stream": "^2.6.0",
+    "brittle": "^4.5.0",
+    "compact-encoding": "^3.0.0",
+    "lunte": "^1.8.6",
+    "prettier": "^3.9.10",
+    "prettier-config-holepunch": "^2.0.0"
+  }
+}
