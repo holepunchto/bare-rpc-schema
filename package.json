@@ -1,6 +1,6 @@
 {
   "name": "bare-rpc-schema",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Typed schema declarations for bare-rpc code generation",
   "exports": {
     "./package": "./package.json",
