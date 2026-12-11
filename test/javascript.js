@@ -341,6 +341,62 @@ test('handlers given later replace the earlier ones', async (t) => {
   t.is(await host.name(), 'second')
 })
 
+test('namespaces are objects with the methods and handlers of their commands', async (t) => {
+  const schema = new Schema({ roles: ['host', 'bundle'] })
+
+  schema.use('blobs', (schema) => {
+    const [host, bundle] = schema.roles
+
+    schema.struct('blob', [{ name: 'data', type: 'string' }])
+    schema.request('put', { server: bundle, request: 'blob', response: 'string' })
+    schema.event('changed', { server: host, data: 'string' })
+    schema.use('index', (schema) => {
+      schema.request('list', { server: bundle, response: { stream: 'string' } })
+    })
+  })
+  schema.request('name', { server: 'bundle', response: 'string' })
+
+  const changed = []
+
+  const { host, bundle } = connect(t, schema, {
+    host: { blobs: { changed: (id) => changed.push(id) } },
+    bundle: null
+  })
+
+  bundle.blobs.handle({ put: (blob) => 'put ' + blob.data })
+  bundle.blobs.index.handle({
+    *list() {
+      yield 'a'
+      yield 'b'
+    }
+  })
+  bundle.handle({ name: () => 'bundle' })
+
+  t.is(await host.name(), 'bundle', 'the handlers of the namespaces are kept')
+  t.is(await host.blobs.put({ data: 'x' }), 'put x')
+
+  const listed = []
+
+  for await (const id of host.blobs.index.list()) listed.push(id)
+
+  t.alike(listed, ['a', 'b'])
+
+  bundle.blobs.changed('x')
+  await host.name()
+
+  t.alike(changed, ['x'])
+
+  bundle.handle({ name: () => 'bundle', blobs: {} })
+
+  await t.exception(host.blobs.put({ data: 'x' }), /UNKNOWN_COMMAND|Unknown command/)
+
+  const kept = []
+
+  for await (const id of host.blobs.index.list()) kept.push(id)
+
+  t.alike(kept, ['a', 'b'], 'the handlers of the namespaces left out are kept')
+})
+
 test('names that clash in JavaScript are rejected', (t) => {
   const clash = new Schema({ roles: ['host', 'bundle'] })
 
@@ -359,6 +415,19 @@ test('names that clash in JavaScript are rejected', (t) => {
   global.enum('promise', ['a'])
 
   t.exception(() => generate(global), /RESERVED_NAME/)
+
+  const flattened = new Schema({ roles: ['host', 'bundle'] })
+
+  flattened.struct('blobs-blob', [{ name: 'x', type: 'uint' }])
+  flattened.use('blobs', (schema) => schema.struct('blob', [{ name: 'x', type: 'uint' }]))
+
+  t.exception(() => generate(flattened), /DUPLICATE_NAME/)
+
+  const handle = new Schema({ roles: ['host', 'bundle'] })
+
+  handle.use('handle', (schema) => schema.request('get', { server: 'bundle' }))
+
+  t.exception(() => generate(handle), /RESERVED_NAME/)
 })
 
 function load(schema) {

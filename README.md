@@ -56,7 +56,7 @@ schema.variant('shape', {
 schema.union('id', ['uint', 'string'])
 ```
 
-Types, commands and roles are named in kebab-case, such as `send-message`, where each word starts with a letter. Fields, and the tags of variants, are named as the keys of the objects that hold them, such as `displayName` or `created_at`, with letters, digits and `_`. Code generators convert the names to the style of their language, and keep the keys of fields where their language has objects with keys, such as in JavaScript. Types and commands are named apart, so a type and a command may share a name. Types may be used before they are declared.
+Types, commands and roles are named in kebab-case, such as `send-message`, where each word starts with a letter. Types and commands may also be named within namespaces, separated by `/`, such as `blobs/put`, which is how `schema.use()` names them. Fields, and the tags of variants, are named as the keys of the objects that hold them, such as `displayName` or `created_at`, with letters, digits and `_`. Code generators convert the names to the style of their language, and keep the keys of fields where their language has objects with keys, such as in JavaScript. Types and commands are named apart, so a type and a command may share a name. Types may be used before they are declared.
 
 `schema.toJSON()` checks that every type is known and resolves the schema. Declaring something invalid throws a `SchemaError` with one of these codes, either right away or, for types not yet known, from `toJSON()`:
 
@@ -68,6 +68,27 @@ Types, commands and roles are named in kebab-case, such as `send-message`, where
 - `UNKNOWN_TYPE`: A type is not a primitive and is not declared.
 - `RECURSIVE_TYPE`: Every value of a struct, variant or union contains itself, directly or through other types, so none of its values could ever end. A struct may contain itself through an array or optional, which can be empty, and a variant through some of its branches, as long as another branch does not.
 - `RESERVED_NAME`: A name is reserved in the language of a code generator, such as a command named `then` in JavaScript. Code generators throw this, and `DUPLICATE_NAME` for names that only clash in their language.
+
+## Namespaces
+
+`schema.use(namespace, declare)` declares the types and commands of a module within `namespace`, so that modules can be composed into one schema without their names clashing. It calls `declare` with a view of the schema that names everything declared through it within the namespace, such as `blobs/put` for `put`. A module refers to its own types by their plain names, which are also within the namespace, and cannot refer to the types of the schema that uses it. `schema.roles` gives the names of the roles, so that a module can declare its commands without knowing them:
+
+```js
+// blobs.js
+module.exports = function blobs(schema) {
+  const [host, bundle] = schema.roles
+
+  schema.struct('blob', [{ name: 'data', type: 'buffer' }])
+  schema.request('put', { server: bundle, request: 'blob', response: 'string' })
+  schema.event('changed', { server: host, data: 'string' })
+}
+```
+
+```js
+schema.use('blobs', require('./blobs'))
+```
+
+A module may use other modules, which are named within its own namespace, such as `blobs/index/get`. The same module may be used under several namespaces. Code generators turn each namespace into an object, or the equivalent in their language, with the methods and handlers of its commands, so no command may have the name of a namespace next to it. Types keep their place in the flat set of types, and their namespaces become words of their names, such as `BlobsBlob` for `blobs/blob`.
 
 ## Types
 
@@ -231,7 +252,9 @@ Each command the role sends is a method:
 
 Each command the role serves calls the handler of the same name with its data, unless it has none, and the incoming request or event. A request stream is passed as an async iterable of values. A handler returns the reply, or a promise of it, and a response stream as an iterable or async iterable, such as from a generator. When the peer cancels the request, the response stream stops and its iterator is closed, so `finally` blocks of a generator run. `req.signal` aborts too. An error thrown by a handler rejects the request with its `message` and `code`, as with `bare-rpc`.
 
-The handlers can be given later, or replaced, with `handle(handlers)`. Until a role has a handler for a request, the request is rejected with the code `UNKNOWN_COMMAND`. `rpc` is the underlying `bare-rpc` session, such as to read `idle`.
+Each namespace is an object of the same name, with the methods of its commands, its own `handle(handlers)` and `rpc`, and an object for each namespace within it, such as `host.blobs.put(blob)`. Its handlers are an object of the same name in the handlers of the role, such as `{ name() {}, blobs: { put(blob) {} } }`.
+
+The handlers can be given later, or replaced, with `handle(handlers)`. It replaces the handlers of the commands of its own namespace, and of each namespace within it that `handlers` has, and keeps those of the namespaces that `handlers` leaves out. A module can therefore be given `bundle.blobs` to handle its own commands without touching the others. Until a role has a handler for a request, the request is rejected with the code `UNKNOWN_COMMAND`. `rpc` is the underlying `bare-rpc` session, such as to read `idle`.
 
 ## Resolved schema
 
