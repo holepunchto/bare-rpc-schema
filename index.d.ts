@@ -140,6 +140,17 @@ interface SchemaJSON {
 }
 
 interface Schema {
+  /** The two roles of the session, as given to the constructor. */
+  readonly roles: [string, string]
+
+  /**
+   * Declare the types and commands of a module within `namespace`, by calling `declare` with a view
+   * of the schema that names everything it declares, and every type it refers to, within the
+   * namespace, such as `blobs/put` for `put`.
+   * @throws A `SchemaError` if `namespace` is not kebab-case, or what `declare` throws.
+   */
+  use(namespace: string, declare: (schema: Schema) => void): void
+
   /**
    * Declare a struct. Its fields are encoded in the order given.
    * @throws A `SchemaError` if the name is taken, or a field name or type is invalid.

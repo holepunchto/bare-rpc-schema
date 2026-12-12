@@ -4,7 +4,11 @@ const { primitives, kindOf } = require('./lib/kinds')
 
 // Every word starts with a letter, so that converting a name to camelCase or snake_case keeps it
 // distinct from every other name.
-const identifier = /^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$/
+const word = '[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*'
+const identifier = new RegExp(`^${word}$`)
+
+// Types and commands may be named within namespaces, such as `blobs/put`.
+const qualified = new RegExp(`^(${word}/)*${word}$`)
 
 // Fields are named as the keys of objects in JavaScript and JSON, so that data keeps its shape.
 const key = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -26,10 +30,26 @@ module.exports = exports = class Schema {
     this._roles = [...roles]
     this._types = new Map()
     this._commands = new Map()
+    this._namespace = ''
+  }
+
+  get roles() {
+    return [...this._roles]
+  }
+
+  use(namespace, declare) {
+    validateName(namespace, 'namespace')
+
+    // A view of the same schema, which names everything declared through it within the namespace.
+    const scope = Object.create(this)
+
+    scope._namespace = this._namespace + namespace + '/'
+
+    declare(scope)
   }
 
   struct(name, fields) {
-    this._defineType(name)
+    name = this._defineType(name)
 
     // Every value then encodes to at least one byte, so that each value of a stream is a chunk.
     if (!Array.isArray(fields) || fields.length === 0) {
@@ -39,14 +59,14 @@ module.exports = exports = class Schema {
     this._types.set(name, {
       kind: 'struct',
       name,
-      fields: parseFields(fields, `struct '${name}'`)
+      fields: this._parseFields(fields, `struct '${name}'`)
     })
   }
 
   variant(name, opts = {}) {
     const { tag, branches } = opts
 
-    this._defineType(name)
+    name = this._defineType(name)
     validateKey(tag, `tag of variant '${name}'`)
 
     if (!Array.isArray(branches) || branches.length === 0) {
@@ -80,13 +100,13 @@ module.exports = exports = class Schema {
           throw SchemaError.DUPLICATE_NAME(`A field of ${where} is named after the tag '${tag}'`)
         }
 
-        return { value, fields: parseFields(fields, where) }
+        return { value, fields: this._parseFields(fields, where) }
       })
     })
   }
 
   union(name, types) {
-    this._defineType(name)
+    name = this._defineType(name)
 
     if (!Array.isArray(types) || types.length < 2) {
       throw SchemaError.INVALID_TYPE(`Union '${name}' has fewer than two types`)
@@ -95,12 +115,12 @@ module.exports = exports = class Schema {
     this._types.set(name, {
       kind: 'union',
       name,
-      types: types.map((type, i) => parseType(type, `type ${i} of union '${name}'`))
+      types: types.map((type, i) => this._parseType(type, `type ${i} of union '${name}'`))
     })
   }
 
   enum(name, values) {
-    this._defineType(name)
+    name = this._defineType(name)
 
     if (!Array.isArray(values) || values.length === 0) {
       throw SchemaError.INVALID_TYPE(`Enum '${name}' has no values`)
@@ -130,27 +150,27 @@ module.exports = exports = class Schema {
   request(name, opts = {}) {
     const { server, request = null, response = null } = opts
 
-    this._defineCommand(name, server)
+    name = this._defineCommand(name, server)
 
     this._commands.set(name, {
       kind: 'request',
       name,
       server,
-      request: parsePayload(request, `request of '${name}'`),
-      response: parsePayload(response, `response of '${name}'`)
+      request: this._parsePayload(request, `request of '${name}'`),
+      response: this._parsePayload(response, `response of '${name}'`)
     })
   }
 
   event(name, opts = {}) {
     const { server, data = null } = opts
 
-    this._defineCommand(name, server)
+    name = this._defineCommand(name, server)
 
     this._commands.set(name, {
       kind: 'event',
       name,
       server,
-      data: data === null ? null : parseType(data, `data of '${name}'`)
+      data: data === null ? null : this._parseType(data, `data of '${name}'`)
     })
   }
 
@@ -184,6 +204,7 @@ module.exports = exports = class Schema {
     })
 
     checkFinite(types)
+    checkNamespaces(this._commands.keys())
 
     const commands = [...this._commands.values()].sort(byName).map((command, id) => {
       const { kind, name, server } = command
@@ -205,19 +226,29 @@ module.exports = exports = class Schema {
   }
 
   _defineType(name) {
-    validateName(name, 'type')
+    validateName(name, 'type', qualified)
 
     if (primitives.has(name)) {
       throw SchemaError.DUPLICATE_NAME(`Type '${name}' is a primitive`)
     }
 
+    name = this._namespace + name
+
     if (this._types.has(name)) {
       throw SchemaError.DUPLICATE_NAME(`Type '${name}' is already defined`)
     }
+
+    return name
+  }
+
+  _hasType(name) {
+    return this._types.has(this._namespace + name)
   }
 
   _defineCommand(name, server) {
-    validateName(name, 'command')
+    validateName(name, 'command', qualified)
+
+    name = this._namespace + name
 
     if (this._commands.has(name)) {
       throw SchemaError.DUPLICATE_NAME(`Command '${name}' is already defined`)
@@ -226,6 +257,84 @@ module.exports = exports = class Schema {
     if (!this._roles.includes(server)) {
       throw SchemaError.UNKNOWN_ROLE(`Command '${name}' is served by unknown role '${server}'`)
     }
+
+    return name
+  }
+
+  _parseFields(fields, where) {
+    const names = new Set()
+
+    return fields.map((field) => {
+      validateKey(field.name, `field name in ${where}`)
+
+      if (names.has(field.name)) {
+        throw SchemaError.DUPLICATE_NAME(`The ${where} has two fields named '${field.name}'`)
+      }
+
+      names.add(field.name)
+
+      return {
+        name: field.name,
+        type: this._parseType(field.type, `field '${field.name}' of ${where}`)
+      }
+    })
+  }
+
+  _parseType(type, where) {
+    if (typeof type === 'string') {
+      validateName(type, 'type', qualified)
+
+      return primitives.has(type)
+        ? { kind: 'primitive', name: type }
+        : { kind: 'reference', name: this._namespace + type }
+    }
+
+    const keys = type !== null && typeof type === 'object' ? Object.keys(type) : []
+
+    if (keys.length !== 1) throw SchemaError.INVALID_TYPE(`Invalid type in ${where}`)
+
+    const [kind] = keys
+
+    switch (kind) {
+      case 'array':
+      case 'record':
+        return { kind, type: this._parseType(type[kind], where) }
+
+      case 'optional': {
+        const inner = this._parseType(type.optional, where)
+
+        // Most target languages cannot tell an absent value from an absent optional value.
+        if (inner.kind === 'optional') {
+          throw SchemaError.INVALID_TYPE(`Nested optional in ${where}`)
+        }
+
+        return { kind, type: inner }
+      }
+
+      default:
+        throw SchemaError.INVALID_TYPE(`Invalid type in ${where}`)
+    }
+  }
+
+  _parsePayload(payload, where) {
+    if (payload === null) return null
+
+    if (typeof payload === 'object' && 'stream' in payload) {
+      if (Object.keys(payload).length !== 1) {
+        throw SchemaError.INVALID_TYPE(`Invalid stream in ${where}`)
+      }
+
+      const type = this._parseType(payload.stream, where)
+
+      // A null chunk ends a stream in several target languages, JavaScript included.
+      if (type.kind === 'optional') {
+        throw SchemaError.INVALID_TYPE(`Optional stream chunks in ${where}`)
+      }
+
+      return { stream: true, type }
+    }
+
+    return { stream: false, type: this._parseType(payload, where) }
   }
 
   _resolve(type, where) {
@@ -296,8 +405,8 @@ module.exports = exports = class Schema {
 
 exports.errors = SchemaError
 
-function validateName(name, what) {
-  if (typeof name !== 'string' || !identifier.test(name)) {
+function validateName(name, what, pattern = identifier) {
+  if (typeof name !== 'string' || !pattern.test(name)) {
     throw SchemaError.INVALID_NAME(`Invalid ${what} name '${name}', expected kebab-case`)
   }
 }
@@ -312,82 +421,6 @@ function validateValue(value, what) {
   if (typeof value !== 'string' || value.length === 0) {
     throw SchemaError.INVALID_NAME(`Invalid value '${value}' in ${what}, expected a string`)
   }
-}
-
-function parseFields(fields, where) {
-  const names = new Set()
-
-  return fields.map((field) => {
-    validateKey(field.name, `field name in ${where}`)
-
-    if (names.has(field.name)) {
-      throw SchemaError.DUPLICATE_NAME(`The ${where} has two fields named '${field.name}'`)
-    }
-
-    names.add(field.name)
-
-    return {
-      name: field.name,
-      type: parseType(field.type, `field '${field.name}' of ${where}`)
-    }
-  })
-}
-
-function parseType(type, where) {
-  if (typeof type === 'string') {
-    validateName(type, 'type')
-
-    return primitives.has(type)
-      ? { kind: 'primitive', name: type }
-      : { kind: 'reference', name: type }
-  }
-
-  const keys = type !== null && typeof type === 'object' ? Object.keys(type) : []
-
-  if (keys.length !== 1) throw SchemaError.INVALID_TYPE(`Invalid type in ${where}`)
-
-  const [kind] = keys
-
-  switch (kind) {
-    case 'array':
-    case 'record':
-      return { kind, type: parseType(type[kind], where) }
-
-    case 'optional': {
-      const inner = parseType(type.optional, where)
-
-      // Most target languages cannot tell an absent value from an absent optional value.
-      if (inner.kind === 'optional') {
-        throw SchemaError.INVALID_TYPE(`Nested optional in ${where}`)
-      }
-
-      return { kind, type: inner }
-    }
-
-    default:
-      throw SchemaError.INVALID_TYPE(`Invalid type in ${where}`)
-  }
-}
-
-function parsePayload(payload, where) {
-  if (payload === null) return null
-
-  if (typeof payload === 'object' && 'stream' in payload) {
-    if (Object.keys(payload).length !== 1) {
-      throw SchemaError.INVALID_TYPE(`Invalid stream in ${where}`)
-    }
-
-    const type = parseType(payload.stream, where)
-
-    // A null chunk ends a stream in several target languages, JavaScript included.
-    if (type.kind === 'optional') {
-      throw SchemaError.INVALID_TYPE(`Optional stream chunks in ${where}`)
-    }
-
-    return { stream: true, type }
-  }
-
-  return { stream: false, type: parseType(payload, where) }
 }
 
 // A value must end, so a struct or variant that always contains itself, directly or through other
@@ -424,6 +457,26 @@ function checkFinite(types) {
       throw SchemaError.RECURSIVE_TYPE(
         `Every value of ${type.kind} '${type.name}' contains itself or another such value, so none can end`
       )
+    }
+  }
+}
+
+// Each namespace becomes an object with the methods of its commands, so no command may share its
+// name with a namespace next to it.
+function checkNamespaces(names) {
+  names = [...names]
+
+  const namespaces = new Set(
+    names.flatMap((name) => {
+      const parts = name.split('/')
+
+      return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'))
+    })
+  )
+
+  for (const name of names) {
+    if (namespaces.has(name)) {
+      throw SchemaError.DUPLICATE_NAME(`Command '${name}' has the name of a namespace`)
     }
   }
 }

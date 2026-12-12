@@ -266,3 +266,55 @@ test('roles are two distinct names, and commands are served by one of them', (t)
 
   t.exception(() => schema.request('move', { server: 'peer' }), /UNKNOWN_ROLE/)
 })
+
+test('use() names what a module declares within its namespace', (t) => {
+  const schema = new Schema({ roles: ['host', 'bundle'] })
+
+  const blobs = (schema) => {
+    const [host, bundle] = schema.roles
+
+    schema.struct('blob', [{ name: 'data', type: 'buffer' }])
+    schema.request('put', { server: bundle, request: 'blob', response: { optional: 'blob' } })
+    schema.event('changed', { server: host })
+    schema.use('index', (schema) => schema.request('get', { server: bundle, response: 'string' }))
+  }
+
+  schema.use('blobs', blobs)
+  schema.use('backup', blobs)
+  schema.struct('blob', [{ name: 'id', type: 'string' }])
+
+  const { types, commands } = schema.toJSON()
+
+  t.alike(
+    types.map((type) => type.name),
+    ['backup/blob', 'blob', 'blobs/blob']
+  )
+  t.alike(
+    commands.map((command) => command.name),
+    [
+      'backup/changed',
+      'backup/index/get',
+      'backup/put',
+      'blobs/changed',
+      'blobs/index/get',
+      'blobs/put'
+    ]
+  )
+
+  const put = commands.find((command) => command.name === 'blobs/put')
+
+  t.alike(put.response.type, { kind: 'optional', type: { kind: 'struct', name: 'blobs/blob' } })
+
+  t.exception(() => schema.use('Blobs', blobs), /INVALID_NAME/)
+  t.exception(() => schema.use('blobs/index', blobs), /INVALID_NAME/)
+  t.exception(() => schema.use('blobs', blobs), /DUPLICATE_NAME/)
+})
+
+test('a command cannot have the name of a namespace next to it', (t) => {
+  const schema = new Schema({ roles: ['host', 'bundle'] })
+
+  schema.request('blobs', { server: 'bundle' })
+  schema.use('blobs', (schema) => schema.request('put', { server: 'bundle' }))
+
+  t.exception(() => schema.toJSON(), /DUPLICATE_NAME/)
+})
